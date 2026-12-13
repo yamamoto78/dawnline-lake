@@ -1,61 +1,33 @@
-// Dawnline Lake — a quiet little offline fishing game.
-//
-// You cast at first light, watch the bobber, and reel in whatever the
-// lake feels like giving you. Everything runs from plain static files:
-// the playable game sits in game/ next to this script, and a handful of
-// preview shots sit in screenshots/.
-//
-// This program is the packaging step. It copies those two folders into
-// an output directory and then asks the vendor helper to assemble a
-// dossier.json describing the bundle, subject to the size caps below.
-//
-// Where the output goes:
-//   - MAKEFUN_OUTPUT_DIR, when that environment variable is set
-//   - /output otherwise
-//
-// To try it on your own machine, from this folder:
-//
-//   mkdir -p out
+// Dawnline Lake is a quiet, offline fishing game about casting at first
+// light, reading the water, and filling a small catch journal. This entry
+// program is the packing step: it stages the playable game folder and its
+// screenshots into an output folder, then asks the bundled dossier builder
+// to summarize that staged material into dossier.json for judging.
+// To try it on a workstation, stand in this folder and run:
 //   MAKEFUN_OUTPUT_DIR=out node main.ts
-//
-// That leaves out/game, out/screenshots, and out/dossier.json behind
-// for inspection. Paths are resolved relative to this file, so the
-// command works no matter which directory you launch it from.
+// The staged copy and dossier then appear under ./out instead of /output.
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import * as fileSystem from 'node:fs';
+import * as pathTools from 'node:path';
+import * as urlTools from 'node:url';
+import * as dossierKit from './vendor/makefun-game.ts';
 
-import { buildDossier, DossierError } from "./vendor/makefun-game.ts";
-import type { DossierCaps } from "./vendor/makefun-game.ts";
+// Anchor every bundled asset to this file's folder, so the program behaves
+// the same no matter which directory the shell happens to be sitting in.
+const entryFolder = pathTools.dirname(urlTools.fileURLToPath(import.meta.url));
+const gameSourceFolder = pathTools.join(entryFolder, 'game');
+const shotsSourceFolder = pathTools.join(entryFolder, 'screenshots');
 
-// Anchor every source path to this script's own folder rather than
-// wherever the shell happens to be standing.
-const entryRoot = dirname(fileURLToPath(import.meta.url));
+// The grader hands us a destination through the environment; local runs may
+// point it somewhere friendlier, and the bare default is the root output.
+const requestedOutput = process.env.MAKEFUN_OUTPUT_DIR;
+const outputFolder = pathTools.resolve(requestedOutput ?? '/output');
+const stagedGameFolder = pathTools.join(outputFolder, 'game');
+const stagedShotsFolder = pathTools.join(outputFolder, 'screenshots');
+const dossierFile = pathTools.join(outputFolder, 'dossier.json');
 
-const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-
-// The output folder may already exist and may hold other things;
-// create it when missing, but never wipe it out wholesale.
-mkdirSync(outputDir, { recursive: true });
-
-// The game itself: copy the whole tree across as-is.
-cpSync(join(entryRoot, "game"), join(outputDir, "game"), {
-  recursive: true,
-});
-
-// Preview shots are optional on the source side, but the destination
-// folder should always be present in the finished bundle.
-const shotsFrom = join(entryRoot, "screenshots");
-const shotsTo = join(outputDir, "screenshots");
-mkdirSync(shotsTo, { recursive: true });
-if (existsSync(shotsFrom)) {
-  cpSync(shotsFrom, shotsTo, { recursive: true });
-}
-
-// Size budget the dossier builder enforces while it catalogues the
-// copied files.
-const caps: DossierCaps = {
+// Size and count ceilings the dossier builder must respect for this entry.
+const dawnlineCaps: dossierKit.DossierCaps = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
   game_max_files: 993,
@@ -63,15 +35,33 @@ const caps: DossierCaps = {
   game_path_max_bytes: 1000,
 };
 
-try {
-  const dossier = buildDossier(outputDir, caps);
-  writeFileSync(join(outputDir, "dossier.json"), dossier);
-} catch (err) {
-  if (err instanceof DossierError) {
-    console.error(`Dawnline Lake: dossier build failed: ${err.message}`);
-    process.exit(1);
-  }
-  throw err;
+function mirrorFolderContents(sourceFolder: string, targetFolder: string): void {
+  fileSystem.cpSync(sourceFolder, targetFolder, { recursive: true });
 }
 
-console.log(`Dawnline Lake bundle ready in ${outputDir}`);
+function stageDawnlineSubmission(): void {
+  // Prepare the destination tree without ever removing the output root.
+  fileSystem.mkdirSync(outputFolder, { recursive: true });
+  mirrorFolderContents(gameSourceFolder, stagedGameFolder);
+  fileSystem.mkdirSync(stagedShotsFolder, { recursive: true });
+  if (fileSystem.existsSync(shotsSourceFolder)) {
+    mirrorFolderContents(shotsSourceFolder, stagedShotsFolder);
+  }
+
+  // The builder returns ready-to-store bytes; persist them untouched so the
+  // dossier on disk is byte-for-byte what the builder produced.
+  const dossierBytes = dossierKit.buildDossier(outputFolder, dawnlineCaps);
+  fileSystem.writeFileSync(dossierFile, dossierBytes);
+}
+
+try {
+  stageDawnlineSubmission();
+} catch (stagingProblem) {
+  if (stagingProblem instanceof dossierKit.DossierError) {
+    console.error(`Dawnline Lake dossier could not be built: ${stagingProblem.message}`);
+    process.exit(1);
+  }
+  throw stagingProblem;
+}
+
+console.log(`Dawnline Lake staged and dossier written to ${dossierFile}`);
